@@ -1,8 +1,9 @@
 //! Leak hints: a process that looks like it is leaking handles, spawning children it never collects, or
 //! leaving idle copies of itself behind. The collector feeds one `Obs` per process per pass; this tracker
-//! keeps, per process, a series of its handle count (sampled every 30 s, kept for an hour) and how long it
-//! has been idle, and answers which processes to mark. Pure over plain data, so it is tested without a
-//! window and without waiting ten real minutes.
+//! keeps, per process, a series of its handle count (sampled every 30 s, kept a little past the ten
+//! minutes the rise is judged on, so a series holds about twenty samples) and how long it has been idle,
+//! and answers which processes to mark. Pure over plain data, so it is tested without a window and without
+//! waiting ten real minutes.
 //!
 //! The rules are observations, not a diagnosis, and they err towards silence: a count is only called
 //! growing when the floor of the second half of the last ten minutes sits clearly above the floor of the
@@ -25,8 +26,6 @@ use crate::snapshot::{LeakKind, ProcKey};
 
 /// How often a handle count goes into its series.
 const RECORD_EVERY: Duration = Duration::from_secs(30);
-/// How long a series is kept.
-const RETAIN: Duration = Duration::from_secs(60 * 60);
 /// The shortest observation that can call a count growing, or a process idle.
 const MIN_SPAN: Duration = Duration::from_secs(10 * 60);
 /// At this many open handles a process is flagged at once, without waiting for a series. Measured on a
@@ -182,15 +181,14 @@ impl LeakWatch {
             let idle = inst.idle_span(now, r.cpu_time);
             if record {
                 inst.series.push_back((now, r.handles));
-                // trim, keeping one sample older than the window at the head (see `rising`) and the
-                // retained hour behind it; the hour is what the series keeps, the ten minutes is what
-                // the rise is judged on
+                // trim to a little past the window (see `rising`): keep one sample older than the
+                // ten minutes at the head as the span's start, and drop everything the window
+                // no longer reaches. A series therefore holds only about twenty samples.
                 while inst.series.len() > 2 {
                     let newest = inst.series.back().map(|(at, _)| *at).unwrap_or(now);
                     let second = inst.series[1].0;
-                    if newest.saturating_duration_since(inst.series[0].0) > RETAIN
-                        || (newest.saturating_duration_since(inst.series[0].0) > MIN_SPAN
-                            && newest.saturating_duration_since(second) > MIN_SPAN)
+                    if newest.saturating_duration_since(inst.series[0].0) > MIN_SPAN
+                        && newest.saturating_duration_since(second) > MIN_SPAN
                     {
                         inst.series.pop_front();
                     } else {
